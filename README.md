@@ -31,9 +31,27 @@ On other systems, use `python3 server.py --open`.
 
 The app opens at <http://localhost:8377>. Click once on the page so the browser allows sound. To stop, close the server window or press Ctrl+C.
 
+## Run it online, for yourself
+
+The repository contains a [render.yaml](render.yaml) for the free plan of [Render](https://render.com):
+
+1. Create a Render account and connect it to GitHub.
+2. Choose **New > Blueprint** and select your copy of this repository.
+3. Render asks for `SKYGUARD_PASSWORD`. Enter a new password of at least 12 characters that you use nowhere else.
+4. Open the address Render shows and log in. The browser stays logged in for 90 days.
+
+Good to know:
+
+- Without a password the online server does not start. After 10 wrong passwords, logins are blocked for 5 minutes.
+- Changing the password logs out every device.
+- The free plan sleeps after 15 minutes without a visitor. The next visit then takes about a minute.
+- Announcements use the voice of your browser. Alerts only work while the page is open and the device is awake.
+- Zones and settings stay in each browser. They are not shared between devices.
+- Keep the password to yourself: the data sources are for personal use and have rate limits.
+
 ## How it works
 
-`server.py` serves `index.html` and fetches the flight data, because the data services do not allow direct requests from a browser. It listens on `127.0.0.1` only, so it cannot be reached from other computers. Zones and settings are stored in your browser.
+`server.py` serves `index.html` and fetches the flight data, because the data services do not allow direct requests from a browser. On your computer it listens on `127.0.0.1` only, so it cannot be reached from other computers. Zones and settings are stored in your browser.
 
 ## Data sources
 

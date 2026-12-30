@@ -1,0 +1,13 @@
+# Blueprint for https://render.com
+services:
+  - type: web
+    name: skyguard
+    runtime: python
+    plan: free
+    region: frankfurt
+    buildCommand: python --version    # nothing to install
+    startCommand: python server.py --online
+    healthCheckPath: /healthz
+    envVars:
+      - key: SKYGUARD_PASSWORD
+        sync: false                   # Render asks for it, it is never stored in this repository

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-mode="local">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -143,7 +143,7 @@ button.line:hover { background: #24313b; }
 <body>
 <aside id="side">
   <button id="soundGate" hidden>! Sound is blocked. Click here to hear alerts.</button>
-  <p id="voiceWarn" role="alert" hidden>! No English voice found. Add one in Windows under Settings, Time &amp; language, Speech.</p>
+  <p id="voiceWarn" role="alert" hidden>! No English voice found. Add one in the speech settings of your device.</p>
   <section class="pane">
     <h2>Zones</h2>
     <div class="row">
@@ -228,6 +228,8 @@ const COLORS = [['Blue', '#1793d1'], ['Orange', '#f69d50'], ['Green', '#6bbf6e']
 const MAX_TILE_KM = 455;           // half diagonal, just below the allowed 250 nautical miles
 const MAX_VIEW_TILES = 6, MAX_ZONE_TILES = 8;
 
+const ONLINE = document.documentElement.dataset.mode === 'online';   // set by the server
+
 /* ---------- Saved settings ---------- */
 function readStore(key, fallback) {
   // "lw." was the storage prefix before the app was renamed
@@ -268,6 +270,8 @@ const Locate = L.Control.extend({
   },
 });
 map.addControl(new Locate());
+// Credits open in a new tab, so a stray tap does not end the monitoring
+map.attributionControl.getContainer().addEventListener('click', e => { const a = e.target.closest('a'); if (a) { a.target = '_blank'; a.rel = 'noopener'; } });
 map.on('locationerror', () => setStatus('Location not available. Allow it in the browser or move the map.', true));
 
 /* ---------- Geometry ---------- */
@@ -400,11 +404,12 @@ async function load(path, isWorld) {
   try {
     const res = await fetch(path, { signal: AbortSignal.timeout(40000) });
     const data = await res.json();
+    if (res.status === 401) return location.reload();   // session expired: show the login
     if (!res.ok) throw new Error(data.error);
     ingest(data, isWorld);
     return true;
   } catch (e) {
-    lastError = e instanceof TypeError ? 'The local server does not respond. Is start.bat still running?' : 'Flight data is not available right now.';
+    lastError = e instanceof TypeError ? (ONLINE ? 'The server does not respond. Check your connection.' : 'The local server does not respond. Is start.bat still running?') : 'Flight data is not available right now.';
     if (isWorld) lastError = 'World view not available (daily limit?). Zoom in.';
     return false;
   }
@@ -556,6 +561,8 @@ function unlock() {
   audio ??= new AudioContext();
   if (audio.state !== 'running') audio.resume();
 }
+// Phones only let a page speak later if it has spoken once during a tap
+if (ONLINE) addEventListener('click', () => { unlock(); window.speechSynthesis?.speak(new SpeechSynthesisUtterance('')); }, { once: true });
 addEventListener('pointerdown', unlock); addEventListener('keydown', unlock);
 const TONES = { in: [880, 1174.7, 1568], out: [1174.7, 880, 587.3], info: [880, 880], repeat: [1174.7] };
 function chime(kind) {
@@ -573,7 +580,7 @@ function chime(kind) {
 }
 // The local server lets Windows speak the text, so the voice does not depend on the browser
 async function fetchVoice(text) {
-  if (!opt.voice || audio?.state !== 'running') return null;
+  if (ONLINE || !opt.voice || audio?.state !== 'running') return null;
   try {
     const res = await fetch('/api/say', { method: 'POST', headers: { 'X-SkyGuard': '1' }, body: text, signal: AbortSignal.timeout(16000) });
     return res.ok ? await audio.decodeAudioData(await res.arrayBuffer()) : null;

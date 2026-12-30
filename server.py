@@ -4,11 +4,15 @@ Serves index.html and fetches flight data from free ADS-B services, because
 they do not allow direct requests from the browser (CORS).
 
 Start:  py server.py --open
+Online: python server.py --online   (needs the environment variable SKYGUARD_PASSWORD)
 """
 import base64
 import functools
 import gzip
+import hashlib
+import hmac
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -19,7 +23,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-PORT = 8377
+ONLINE = "--online" in sys.argv
+PORT = int(os.environ.get("PORT", 8377)) if ONLINE else 8377
 INDEX = Path(__file__).resolve().parent / "index.html"
 
 # Radius search, 250 nautical miles at most. If the first source fails, the second is used.
@@ -194,22 +199,112 @@ def say(text):
     return base64.b64decode(done.stdout)
 
 
+# ---------- Login, only used online ----------
+SESSION_DAYS = 90
+MAX_FAILURES, FAILURE_WINDOW = 10, 300      # wrong passwords allowed per 5 minutes, for all visitors together
+session_key = b""       # derived from the password, so a new password logs out every device
+failures = []
+login_lock = threading.Lock()
+
+LOGIN_PAGE = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SkyGuard</title><style>
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0b0e11; color: #d5dde2; font: 16px/1.5 "Cascadia Mono", Consolas, Menlo, monospace; }
+form { box-sizing: border-box; width: min(340px, 92vw); padding: 20px; background: #12171c; border: 1px solid #1793d1; }
+h1 { margin: 0 0 14px; font-size: 18px; color: #1793d1; }
+input, button { box-sizing: border-box; width: 100%; margin-top: 6px; padding: 9px; font: inherit; border: 1px solid #5b6b76; background: #06080a; color: inherit; }
+button { margin-top: 14px; background: #1793d1; border-color: #1793d1; color: #04121a; font-weight: 700; cursor: pointer; }
+:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+p { margin: 12px 0 0; color: #f0635a; }
+</style></head><body><form method="post" action="/login"><h1>SkyGuard</h1>
+<label for="pw">Password</label>
+<input type="text" name="username" value="skyguard" autocomplete="username" hidden>
+<input type="password" id="pw" name="password" autocomplete="current-password" required autofocus>
+<button>Log in</button><!--message--></form></body></html>"""
+
+
+def derive_key(password):
+    return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), b"skyguard-session", 200_000)
+
+
+def sign(expires):
+    return hmac.new(session_key, str(expires).encode(), hashlib.sha256).hexdigest()
+
+
+def new_session():
+    expires = int(time.time()) + SESSION_DAYS * 86400
+    return (f"session={expires}.{sign(expires)}; Max-Age={SESSION_DAYS * 86400}; "
+            "Path=/; HttpOnly; Secure; SameSite=Strict")
+
+
+def valid_session(cookie_header):
+    for part in (cookie_header or "").split(";"):
+        name, _, value = part.strip().partition("=")
+        expires, _, mac = value.partition(".")
+        if name == "session" and expires.isascii() and expires.isdigit() and len(expires) < 12:
+            if int(expires) > time.time() and hmac.compare_digest(mac.encode(), sign(int(expires)).encode()):
+                return True
+    return False
+
+
+def try_login(password):
+    """Returns 200 for the right password, 401 for a wrong one and 429 after too many wrong ones."""
+    with login_lock:        # one at a time, so parallel guesses cannot slip past the limit
+        now = time.time()
+        failures[:] = [t for t in failures if now - t < FAILURE_WINDOW]
+        if len(failures) >= MAX_FAILURES:
+            return 429
+        if hmac.compare_digest(derive_key(password), session_key):
+            return 200
+        failures.append(now)
+        return 401
+
+
 class Handler(BaseHTTPRequestHandler):
-    def reply(self, status, body, ctype):
+    timeout = 30 if ONLINE else None        # drop connections that send nothing
+
+    def reply(self, status, body, ctype, headers=()):
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if ONLINE:
+            for item in (("X-Frame-Options", "DENY"), ("X-Content-Type-Options", "nosniff"),
+                         ("X-Robots-Tag", "noindex"), ("Referrer-Policy", "strict-origin-when-cross-origin")):
+                self.send_header(*item)
+        for item in headers:
+            self.send_header(*item)
         self.end_headers()
         self.wfile.write(body)
 
     def reply_json(self, status, data):
         self.reply(status, json.dumps(data, separators=(",", ":")).encode(), "application/json")
 
+    def reply_login(self, status, message=""):
+        page = LOGIN_PAGE.replace("<!--message-->", f'<p role="alert">{message}</p>' if message else "")
+        self.reply(status, page.encode(), "text/html; charset=utf-8")
+
+    def read_body(self, limit):
+        length = self.headers.get("Content-Length") or ""
+        if not (length.isascii() and length.isdigit() and len(length) < 10 and 0 < int(length) <= limit):
+            self.close_connection = True
+            return None
+        return self.rfile.read(int(length)).decode("utf-8", "replace")
+
     def do_GET(self):
         url = urlparse(self.path)
+        if url.path == "/healthz":
+            return self.reply(200, b"ok", "text/plain")
+        if ONLINE and not valid_session(self.headers.get("Cookie")):
+            if url.path == "/":
+                return self.reply_login(200)
+            return self.reply_json(401, {"error": "Not logged in"})
         if url.path == "/":
-            return self.reply(200, INDEX.read_bytes(), "text/html; charset=utf-8")
+            page = INDEX.read_bytes()
+            if not ONLINE:
+                return self.reply(200, page, "text/html; charset=utf-8")
+            page = page.replace(b'data-mode="local"', b'data-mode="online"', 1)
+            return self.reply(200, page, "text/html; charset=utf-8", [("Set-Cookie", new_session())])
         if url.path == "/api/point":
             try:
                 q = parse_qs(url.query)
@@ -225,12 +320,14 @@ class Handler(BaseHTTPRequestHandler):
         self.reply_json(404, {"error": "Not found"})
 
     def do_POST(self):
+        if ONLINE:          # the voice comes from the browser, so logging in is all there is to post
+            return self.login() if self.path == "/login" else self.reply_json(404, {"error": "Not found"})
         # Other websites cannot send this header, so only our own page can make the computer talk
-        length = int(self.headers.get("Content-Length") or 0)
-        if self.path != "/api/say" or not self.headers.get("X-SkyGuard") or not 0 < length <= SAY_MAX:
+        allowed = self.path == "/api/say" and self.headers.get("X-SkyGuard")
+        text = self.read_body(SAY_MAX) if allowed else None
+        if text is None:
             self.close_connection = True
             return self.reply_json(400, {"error": "Invalid request"})
-        text = self.rfile.read(length).decode("utf-8", "replace")
         try:
             with say_lock:
                 wav = say(text)
@@ -238,6 +335,14 @@ class Handler(BaseHTTPRequestHandler):
             print("Voice error:", exc, flush=True)
             return self.reply_json(501, {"error": str(exc)})
         self.reply(200, wav, "audio/wav")
+
+    def login(self):
+        form = parse_qs(self.read_body(2000) or "")
+        status = try_login(form.get("password", [""])[0])
+        if status == 200:
+            return self.reply(303, b"", "text/plain", [("Location", "/"), ("Set-Cookie", new_session())])
+        print("Login failed:", status, flush=True)
+        self.reply_login(status, "Wrong password." if status == 401 else "Too many attempts. Try again in 5 minutes.")
 
     def answer(self, load):
         try:
@@ -262,7 +367,19 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
 
 
+def run_online():
+    global session_key
+    password = os.environ.get("SKYGUARD_PASSWORD", "")
+    if len(password) < 12:
+        sys.exit("Set SKYGUARD_PASSWORD to a password with at least 12 characters.")
+    session_key = derive_key(password)
+    print(f"SkyGuard is running online on port {PORT}", flush=True)
+    Server(("0.0.0.0", PORT), Handler).serve_forever()
+
+
 if __name__ == "__main__":
+    if ONLINE:
+        run_online()
     address = f"http://localhost:{PORT}/"
     try:
         server = Server(("127.0.0.1", PORT), Handler)
