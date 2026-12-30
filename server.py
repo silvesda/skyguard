@@ -202,7 +202,7 @@ def say(text):
 # ---------- Login, only used online ----------
 SESSION_DAYS = 90
 MAX_FAILURES, FAILURE_WINDOW = 10, 300      # wrong passwords allowed per 5 minutes, for all visitors together
-session_key = b""       # derived from the password, so a new password logs out every device
+session_keys = []       # one per password, so changing a password only logs out the devices that used it
 failures = []
 login_lock = threading.Lock()
 
@@ -227,37 +227,41 @@ def derive_key(password):
     return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), b"skyguard-session", 200_000)
 
 
-def sign(expires):
-    return hmac.new(session_key, str(expires).encode(), hashlib.sha256).hexdigest()
+def sign(key, expires):
+    return hmac.new(key, str(expires).encode(), hashlib.sha256).hexdigest()
 
 
-def new_session():
+def new_session(key):
     expires = int(time.time()) + SESSION_DAYS * 86400
-    return (f"session={expires}.{sign(expires)}; Max-Age={SESSION_DAYS * 86400}; "
+    return (f"session={expires}.{sign(key, expires)}; Max-Age={SESSION_DAYS * 86400}; "
             "Path=/; HttpOnly; Secure; SameSite=Strict")
 
 
-def valid_session(cookie_header):
+def session_key(cookie_header):
+    """Returns the key that signed the session cookie, or None without a valid session."""
     for part in (cookie_header or "").split(";"):
         name, _, value = part.strip().partition("=")
         expires, _, mac = value.partition(".")
         if name == "session" and expires.isascii() and expires.isdigit() and len(expires) < 12:
-            if int(expires) > time.time() and hmac.compare_digest(mac.encode(), sign(int(expires)).encode()):
-                return True
-    return False
+            for key in session_keys:
+                if int(expires) > time.time() and hmac.compare_digest(mac.encode(), sign(key, int(expires)).encode()):
+                    return key
+    return None
 
 
 def try_login(password):
-    """Returns 200 for the right password, 401 for a wrong one and 429 after too many wrong ones."""
+    """Returns the status and the key: 200 for a right password, 401 for a wrong one, 429 after too many."""
     with login_lock:        # one at a time, so parallel guesses cannot slip past the limit
         now = time.time()
         failures[:] = [t for t in failures if now - t < FAILURE_WINDOW]
         if len(failures) >= MAX_FAILURES:
-            return 429
-        if hmac.compare_digest(derive_key(password), session_key):
-            return 200
+            return 429, None
+        entered = derive_key(password)
+        for key in session_keys:
+            if hmac.compare_digest(entered, key):
+                return 200, key
         failures.append(now)
-        return 401
+        return 401, None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -295,7 +299,8 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         if url.path == "/healthz":
             return self.reply(200, b"ok", "text/plain")
-        if ONLINE and not valid_session(self.headers.get("Cookie")):
+        key = session_key(self.headers.get("Cookie")) if ONLINE else None
+        if ONLINE and not key:
             if url.path == "/":
                 return self.reply_login(200)
             return self.reply_json(401, {"error": "Not logged in"})
@@ -304,7 +309,7 @@ class Handler(BaseHTTPRequestHandler):
             if not ONLINE:
                 return self.reply(200, page, "text/html; charset=utf-8")
             page = page.replace(b'data-mode="local"', b'data-mode="online"', 1)
-            return self.reply(200, page, "text/html; charset=utf-8", [("Set-Cookie", new_session())])
+            return self.reply(200, page, "text/html; charset=utf-8", [("Set-Cookie", new_session(key))])
         if url.path == "/api/point":
             try:
                 q = parse_qs(url.query)
@@ -338,9 +343,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def login(self):
         form = parse_qs(self.read_body(2000) or "")
-        status = try_login(form.get("password", [""])[0])
+        status, key = try_login(form.get("password", [""])[0])
         if status == 200:
-            return self.reply(303, b"", "text/plain", [("Location", "/"), ("Set-Cookie", new_session())])
+            return self.reply(303, b"", "text/plain", [("Location", "/"), ("Set-Cookie", new_session(key))])
         print("Login failed:", status, flush=True)
         self.reply_login(status, "Wrong password." if status == 401 else "Too many attempts. Try again in 5 minutes.")
 
@@ -368,12 +373,16 @@ class Server(ThreadingHTTPServer):
 
 
 def run_online():
-    global session_key
     password = os.environ.get("SKYGUARD_PASSWORD", "")
+    second = os.environ.get("SKYGUARD_PASSWORD2", "")
     if len(password) < 12:
         sys.exit("Set SKYGUARD_PASSWORD to a password with at least 12 characters.")
-    session_key = derive_key(password)
-    print(f"SkyGuard is running online on port {PORT}", flush=True)
+    session_keys.append(derive_key(password))
+    if len(second) >= 12:
+        session_keys.append(derive_key(second))
+    elif second:
+        print("SKYGUARD_PASSWORD2 is ignored, it needs at least 12 characters.", flush=True)
+    print(f"SkyGuard is running online on port {PORT}, passwords active: {len(session_keys)}", flush=True)
     Server(("0.0.0.0", PORT), Handler).serve_forever()
 
 

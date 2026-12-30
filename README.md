@@ -43,7 +43,8 @@ The repository contains a [render.yaml](render.yaml) for the free plan of [Rende
 Good to know:
 
 - Without a password the online server does not start. After 10 wrong passwords, logins are blocked for 5 minutes.
-- Changing the password logs out every device.
+- For a second person, add `SKYGUARD_PASSWORD2` under **Environment** in Render, also with at least 12 characters.
+- Changing or deleting a password logs out the devices that used it.
 - The free plan sleeps after 15 minutes without a visitor. The next visit then takes about a minute.
 - Announcements use the voice of your browser. Alerts only work while the page is open and the device is awake.
 - Zones and settings stay in each browser. They are not shared between devices.
