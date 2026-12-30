@@ -548,10 +548,20 @@ function sayName(p) {
 const HELI_TYPES = /^(EC\d\d|AS[356]\d|A109|A119|A129|A139|A149|A169|A189|ALO[23]|B06T?|B105|B212|B222|B230|B407|B412|B427|B429|B430|B47[GJ]|B505|BK17|EH10|EN28|EN48|EXPL|G2CA|GAZL|H160|H269|H47|H500|H53S?|H60|H64|KMAX|LAMA|LYNX|MD52|MD60|MI8|MI24|NH90|PUMA|R22|R44|R66|S61|S76|S92|SUCO|TIGR|UH1Y?)$/;
 const isHeli = p => p.cat === 'A7' || HELI_TYPES.test(p.type);
 const sayWho = p => (isHeli(p) ? 'Helicopter' : 'Plane') + (opt.sayId ? ` ${sayName(p)}` : '');
+// Numbers are sent as words, because voices read digits like 5200 or 10000 differently
+const ONES = 'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(' ');
+const TENS = '- - twenty thirty forty fifty sixty seventy eighty ninety'.split(' ');
+function sayNumber(n) {
+  if (n < 0) return `minus ${sayNumber(-n)}`;
+  if (n < 20) return ONES[n];
+  if (n < 100) return TENS[Math.floor(n / 10)] + (n % 10 ? `-${ONES[n % 10]}` : '');
+  const [size, word] = n < 1000 ? [100, 'hundred'] : [1000, 'thousand'];
+  return `${sayNumber(Math.floor(n / size))} ${word}${n % size ? ` ${sayNumber(n % size)}` : ''}`;
+}
 function sayAlt(p) {
   if (p.ground) return 'on the ground';
   if (p.alt == null) return 'altitude unknown';
-  return opt.unit === 'm' ? `${Math.round(p.alt * FT / 50) * 50} meters` : `${Math.round(p.alt / 100) * 100} feet`;
+  return opt.unit === 'm' ? `${sayNumber(Math.round(p.alt * FT / 50) * 50)} meters` : `${sayNumber(Math.round(p.alt / 100) * 100)} feet`;
 }
 
 /* ---------- Alarm: tone and voice ---------- */
