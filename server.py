@@ -26,6 +26,9 @@ from urllib.parse import parse_qs, urlparse
 ONLINE = "--online" in sys.argv
 PORT = int(os.environ.get("PORT", 8377)) if ONLINE else 8377
 INDEX = Path(__file__).resolve().parent / "index.html"
+# Home screen icon, also served without a login because the phone fetches it without the cookie
+APP_FILES = {"/apple-touch-icon.png": "image/png", "/icon-512.png": "image/png",
+             "/manifest.webmanifest": "application/manifest+json"}
 
 # Radius search, 250 nautical miles at most. If the first source fails, the second is used.
 POINT_SOURCES = [
@@ -208,7 +211,14 @@ login_lock = threading.Lock()
 
 LOGIN_PAGE = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SkyGuard</title><style>
+<title>SkyGuard</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="SkyGuard">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<style>
 body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0b0e11; color: #d5dde2; font: 16px/1.5 "Cascadia Mono", Consolas, Menlo, monospace; }
 form { box-sizing: border-box; width: min(340px, 92vw); padding: 20px; background: #12171c; border: 1px solid #1793d1; }
 h1 { margin: 0 0 14px; font-size: 18px; color: #1793d1; }
@@ -299,6 +309,8 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         if url.path == "/healthz":
             return self.reply(200, b"ok", "text/plain")
+        if url.path in APP_FILES:
+            return self.reply(200, INDEX.with_name(url.path[1:]).read_bytes(), APP_FILES[url.path])
         key = session_key(self.headers.get("Cookie")) if ONLINE else None
         if ONLINE and not key:
             if url.path == "/":
