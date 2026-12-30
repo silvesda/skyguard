@@ -34,6 +34,9 @@ button { cursor: pointer; background: none; border: 0; padding: 0; }
 #side { grid-row: 1 / 3; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 18px; margin-top: -14px; padding-top: 14px; }
 #side > * { flex-shrink: 0; } #side .pane { padding: 0 12px 12px; background: var(--panel); border-color: var(--tab); }
 #side .pane:hover, #side .pane:focus-within { border-color: var(--tabink); }
+#paneDrone { --tab: #5a1f4c; --tabink: #ffc4ec; } #droneStatus.bad { color: var(--red); }
+#droneData { display: grid; grid-template-columns: auto 1fr; gap: 0 2ch; margin: 8px 0 0; } #droneData[hidden] { display: none; }
+#droneData dt { color: var(--soft); } #droneData dd { margin: 0; text-align: right; user-select: all; }
 #side .pane > h2 { position: static; margin: 0 -12px 11px; padding: 3px 12px; }
 .muted { color: var(--soft); margin: 0; }
 
@@ -177,6 +180,17 @@ button.line:hover { background: #24313b; }
       <button class="btn" data-unit="m">Meters</button>
       <button class="btn" data-unit="ft">Feet</button>
     </div>
+  </section>
+  <section class="pane" id="paneDrone">
+    <h2>Drone</h2>
+    <div class="row">
+      <button class="btn" id="droneConnect">Connect</button>
+      <button class="btn" id="droneShow" hidden>Show</button>
+      <button class="btn" id="droneNew" title="Clears the trail and the start point" hidden>New flight</button>
+    </div>
+    <div class="row"><label class="check"><input type="checkbox" id="droneFollow"> Follow on map</label></div>
+    <p class="muted" id="droneStatus" role="status" style="margin-top:6px"></p>
+    <dl id="droneData" hidden></dl>
   </section>
   <section class="pane" id="paneWind">
     <h2>Map layers</h2>
@@ -469,6 +483,7 @@ async function cycle() {
   renderInside(); renderInfo();
 }
 function tick() {
+  renderDrone();
   if (!busy && Date.now() - cycleAt >= POLL_MS) cycle();
   const watching = zones.some(z => z.on);
   if (watching && Date.now() - lastZoneOk > OUTAGE_MS && !outageSaid) {
@@ -1076,6 +1091,7 @@ function paint() {
   ctx.font = 'bold ' + plain;
   const labels = placeZoneLabels(w, hgt, boxes), texts = [];
   ctx.font = plain;
+  const own = placeDrone(w, hgt, boxes);
   paintWind(boxes);
   for (const { p, x, y, trk } of shown) {
     const marks = inside.get(p.hex), isSel = p.hex === selected;
@@ -1111,6 +1127,7 @@ function paint() {
     ctx.fillStyle = '#fff'; ctx.fillText(l.text, l.x + 20, l.y + l.h / 2 + .5);
     ctx.globalAlpha = 1;
   }
+  if (own) paintDrone(own);
 }
 const slots = new Map();
 const hits = (b, boxes) => boxes.find(o => b.x < o.x + o.w && o.x < b.x + b.w && b.y < o.y + o.h && o.y < b.y + b.h);
@@ -1159,6 +1176,155 @@ function renderInfo() {
     ['Climb/descent', p.vr == null || p.ground ? '' : `${(p.vr * FT / 60).toFixed(1)} m/s`], ['Type', p.type], ['Registration', p.reg], ['Squawk', p.sq]];
   box.replaceChildren(h('button', { className: 'btn', textContent: 'x', ariaLabel: 'Close', onclick: () => select(null) }), h('h2', { textContent: label(p) }),
     h('dl', {}, ...rows.filter(r => r[1]).flatMap(([a, b]) => [h('dt', { textContent: a }), h('dd', { textContent: b })])));
+}
+
+/* ---------- Drone: telemetry from the radio over USB ---------- */
+// The position stays in this browser, it is never sent to the server
+const DRONE_COLOR = '#ff6ad5', DRONE_STALE_MS = 5000, DRONE_TRAIL_MAX = 5000;
+const drone = { port: null, reader: null, stop: false, error: '', openedAt: 0, frameAt: 0, gpsAt: 0, fixAt: 0, pos: null, start: null, trail: [], sats: 0, volt: null, lq: null };
+let droneBytes = [];
+// CRSF frame: address, length, type, payload, checksum (CRC-8, polynomial 0xD5, over type and payload)
+function crsfCrc(bytes, from, to) {
+  let c = 0;
+  for (let i = from; i < to; i++) { c ^= bytes[i]; for (let k = 0; k < 8; k++) c = (c & 0x80 ? c << 1 ^ 0xD5 : c << 1) & 0xFF; }
+  return c;
+}
+function feedDrone(bytes) {
+  const b = droneBytes.concat(Array.from(bytes));
+  let i = 0;
+  while (b.length - i >= 4) {
+    const len = b[i + 1];
+    if (![0xEA, 0xC8, 0xEE].includes(b[i]) || len < 2 || len > 62) { i++; continue; }
+    if (b.length - i < len + 2) break;
+    const end = i + 1 + len;
+    if (crsfCrc(b, i + 2, end) !== b[end]) { i++; continue; }
+    onDroneFrame(b[i + 2], new DataView(Uint8Array.from(b.slice(i + 3, end)).buffer));
+    i = end + 1;
+  }
+  droneBytes = b.slice(i);
+}
+function onDroneFrame(type, d) {
+  const now = Date.now();
+  drone.frameAt = now;
+  if (type === 0x08 && d.byteLength >= 8) drone.volt = d.getUint16(0) / 10;
+  if (type === 0x14 && d.byteLength >= 10) drone.lq = d.getUint8(2);
+  if (type !== 0x02 || d.byteLength < 15) return;
+  drone.gpsAt = now; drone.sats = d.getUint8(14);
+  const lat = d.getInt32(0) / 1e7, lon = d.getInt32(4) / 1e7;
+  if (drone.sats < 4 || (!lat && !lon) || Math.abs(lat) > 85 || Math.abs(lon) > 180) return;
+  const first = !drone.pos;
+  drone.fixAt = now;
+  drone.pos = { lat, lon, speed: d.getUint16(8) / 10, trk: d.getUint16(10) / 100, alt: d.getUint16(12) - 1000 };
+  if (!drone.start && drone.sats >= 6) drone.start = [lat, lon];
+  const last = drone.trail.at(-1);
+  if (!last || last[0] !== lat || last[1] !== lon) drone.trail.push([lat, lon]);
+  if (drone.trail.length > DRONE_TRAIL_MAX) drone.trail.shift();
+  if (first) { showDrone(); renderDrone(); }
+  else if (opt.droneFollow && !draw) {
+    // Only move the map near the edge, because every move loads aircraft again
+    const c = map.latLngToContainerPoint([lat, lon]), s = map.getSize();
+    if (c.x < s.x * .2 || c.x > s.x * .8 || c.y < s.y * .2 || c.y > s.y * .8) map.panTo([lat, lon]);
+  }
+}
+const showDrone = () => map.setView([drone.pos.lat, drone.pos.lon], Math.max(map.getZoom(), 14));
+async function connectDrone(ask) {
+  if (drone.port) return;
+  let port;
+  try { port = ask ? await navigator.serial.requestPort() : (await navigator.serial.getPorts())[0]; } catch { return; }   // nothing chosen
+  if (!port || drone.port) return;
+  drone.port = port; drone.stop = false; drone.error = ''; drone.openedAt = Date.now(); drone.frameAt = 0; droneBytes = [];
+  try { await port.open({ baudRate: 115200 }); }
+  catch {
+    drone.port = null; drone.error = 'Could not open this device. Pick the radio, not the flight controller, and close programs that use it. If Windows shows error code 10 for it, see the README on GitHub.';
+    return renderDrone();
+  }
+  opt.drone = true; saveOpt(); renderDrone();
+  try { await port.setSignals({ dataTerminalReady: true }); } catch {}
+  while (!drone.stop && port.readable) {
+    const reader = drone.reader = port.readable.getReader();
+    try { for (;;) { const { value, done } = await reader.read(); if (done) break; feedDrone(value); } }
+    catch {}            // after a transmission error the port offers a new stream, after unplugging it does not
+    finally { reader.releaseLock(); }
+  }
+  try { await port.close(); } catch {}
+  drone.port = drone.reader = null;
+  renderDrone();
+}
+function disconnectDrone() { opt.drone = false; saveOpt(); drone.stop = true; drone.reader?.cancel().catch(() => {}); }
+const droneLive = () => !!drone.port && Date.now() - drone.fixAt < DRONE_STALE_MS;
+function droneStatus() {
+  if (!('serial' in navigator)) return 'Needs Chrome or Edge on a computer.';
+  const now = Date.now(), ago = Math.round((now - drone.fixAt) / 1000);
+  if (drone.error) return drone.error;
+  if (!drone.port) return drone.pos ? 'Radio disconnected. The map shows the last position.' : 'Connect the radio by USB, choose “USB Serial (VCP)” on it, then click Connect.';
+  if (drone.frameAt && now - drone.frameAt > 4000) return `No data from the radio for ${Math.round((now - drone.frameAt) / 1000)} s. Is it still on?${drone.pos ? ' The map shows the last position.' : ''}`;
+  if (!drone.frameAt && now - drone.openedAt > 4000) return 'Connected, but no telemetry. Did you pick the radio, not the flight controller (“Betaflight …”)? On the radio, USB-VCP must be set to “Telem Mirror”.';
+  if (droneLive()) return `Live, ${drone.sats} satellites.`;
+  if (drone.pos) return `No position for ${ago} s. The map shows the last one.`;
+  return now - drone.gpsAt < DRONE_STALE_MS ? `Waiting for a GPS fix, ${drone.sats} satellites.` : 'Radio connected. Waiting for GPS data from the drone.';
+}
+function renderDrone() {
+  const p = drone.pos, text = droneStatus();
+  $('droneConnect').textContent = drone.port ? 'Disconnect' : 'Connect';
+  $('droneConnect').disabled = !('serial' in navigator);
+  $('droneShow').hidden = $('droneNew').hidden = !p;
+  if ($('droneStatus').textContent !== text) $('droneStatus').textContent = text;
+  $('droneStatus').classList.toggle('bad', !!drone.error || (!!p && !droneLive()));
+  $('droneData').hidden = !p;
+  if (!p) return;
+  const away = drone.start && Math.round(distKm(drone.start, [p.lat, p.lon]) * 1000);
+  const rows = [['Altitude', droneAlt()], ['Speed', `${Math.round(p.speed)} km/h`], ['Track', `${Math.round(p.trk)}°`],
+    ['From start', away == null ? '' : away < 1000 ? `${away} m` : `${(away / 1000).toFixed(2)} km`],
+    ['Battery', drone.volt ? `${drone.volt.toFixed(1)} V` : ''], ['Link quality', drone.lq == null ? '' : `${drone.lq} %`],
+    ['Position', `${p.lat.toFixed(6)}, ${p.lon.toFixed(6)}`]];
+  $('droneData').replaceChildren(...rows.filter(r => r[1]).flatMap(([k, v]) => [h('dt', { textContent: k }), h('dd', { textContent: v })]));
+}
+const droneAlt = () => opt.unit === 'm' ? `${nf.format(drone.pos.alt)} m` : `${nf.format(Math.round(drone.pos.alt / FT))} ft`;
+// Reserves the label space before other labels are placed; the drone itself is painted last, on top of everything
+function placeDrone(w, hgt, boxes) {
+  if (!drone.pos) return null;
+  const c = map.latLngToContainerPoint([drone.pos.lat, drone.pos.lon]);
+  if (c.x < -20 || c.y < -20 || c.x > w + 20 || c.y > hgt + 20) return { c };
+  const lines = ['Drone', droneLive() ? droneAlt() : 'last position'], bw = Math.max(...lines.map(l => ctx.measureText(l).width));
+  const spots = [[c.x + 19, c.y - 14], [c.x - 19 - bw, c.y - 14], [c.x - bw / 2, c.y + 18], [c.x - bw / 2, c.y - 46]].map(([x, y]) => ({ x, y, w: bw, h: 28 }));
+  const box = spots.find(b => !hits(b, boxes)) || spots[0];
+  boxes.push(box);
+  return { c, lines, box };
+}
+function paintDrone({ c, lines, box }) {
+  const live = droneLive(), color = live ? DRONE_COLOR : '#b9a3b2', at = q => map.latLngToContainerPoint(q);
+  ctx.lineJoin = ctx.lineCap = 'round';
+  ctx.beginPath();
+  drone.trail.forEach((q, i) => { const s = at(q); i ? ctx.lineTo(s.x, s.y) : ctx.moveTo(s.x, s.y); });
+  ctx.lineWidth = 4.5; ctx.strokeStyle = 'rgba(12,15,18,.7)'; ctx.stroke(); ctx.lineWidth = 2.5; ctx.strokeStyle = color; ctx.stroke();
+  ctx.textBaseline = 'middle';
+  if (drone.start) {
+    const s = at(drone.start);
+    ctx.beginPath(); ctx.arc(s.x, s.y, 8, 0, 7); ctx.fillStyle = '#0c0f12'; ctx.fill(); ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.fillText('S', s.x, s.y + .5); ctx.textAlign = 'left';
+  }
+  if (box) {
+    ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(drone.pos.trk * RAD);
+    for (const [width, style] of [[6, '#0c0f12'], [2.4, color]]) {
+      ctx.lineWidth = width; ctx.strokeStyle = style; ctx.beginPath();
+      ctx.moveTo(-7, -7); ctx.lineTo(7, 7); ctx.moveTo(7, -7); ctx.lineTo(-7, 7); ctx.moveTo(0, 0); ctx.lineTo(0, -13);   // the line shows the direction
+      for (const [x, y] of [[-8, -8], [8, -8], [-8, 8], [8, 8]]) { ctx.moveTo(x + 4.5, y); ctx.arc(x, y, 4.5, 0, 7); }
+      ctx.stroke();
+    }
+    ctx.restore();
+    ctx.lineWidth = 3.5; ctx.strokeStyle = 'rgba(12,15,18,.9)'; ctx.fillStyle = color;
+    lines.forEach((l, i) => { ctx.strokeText(l, box.x, box.y + 7 + i * 14); ctx.fillText(l, box.x, box.y + 7 + i * 14); });
+  }
+  ctx.lineCap = 'butt';
+}
+$('droneConnect').onclick = () => drone.port ? disconnectDrone() : connectDrone(true);
+$('droneShow').onclick = showDrone;
+$('droneNew').onclick = () => { drone.trail = []; drone.start = null; if (!droneLive()) drone.pos = null; renderDrone(); };
+$('droneFollow').checked = !!opt.droneFollow;
+$('droneFollow').onchange = e => { opt.droneFollow = e.target.checked; saveOpt(); };
+if ('serial' in navigator) {
+  navigator.serial.addEventListener('connect', () => opt.drone && connectDrone(false));
+  if (opt.drone) connectDrone(false);     // allowed earlier, so no question is needed
 }
 
 /* ---------- Start ---------- */

@@ -11,6 +11,7 @@ A small local web app that shows live aircraft on a map and alerts you by sound 
 - Repeats the aircraft inside every 30 seconds while there are one or two
 - Flight trails since the aircraft was first seen in the current map view
 - Wind arrows for any altitude from the ground up to 12,000 m
+- Your own drone live on the map, from the telemetry of an EdgeTX radio
 - Meters or feet, event log, and a warning when flight data is interrupted
 
 ## Requirements
@@ -30,6 +31,19 @@ py server.py --open
 On other systems, use `python3 server.py --open`.
 
 The app opens at <http://localhost:8377>. Click once on the page so the browser allows sound. To stop, close the server window or press Ctrl+C.
+
+## Show your own drone
+
+You need a drone with a GPS module, an ExpressLRS link and an EdgeTX radio such as the RadioMaster Pocket, plus Chrome or Edge on a computer.
+
+1. In the flight controller, enable GPS and telemetry. On the radio, the telemetry page of the model must list a GPS sensor after **Discover new**.
+2. In the hardware settings of the radio, set the serial port **USB-VCP** to **Telem Mirror**. To flash the ExpressLRS module later, set it back to **CLI**.
+3. Connect the radio by USB and choose **USB Serial (VCP)**.
+4. In SkyGuard, click **Connect** under **Drone** and pick the radio.
+
+On Windows, some EdgeTX versions (including 2.12.6) start the serial port with error code 10 in Device Manager. This is [fixed in EdgeTX](https://github.com/EdgeTX/edgetx/pull/8082) after 2.12.6. Until you can update, install the signed "STMicroelectronics Virtual COM Port" driver, version 1.4.0.0 for AMD64, from the [Microsoft Update Catalog](https://www.catalog.update.microsoft.com/Search.aspx?q=VID_0483%26PID_5740): unpack the .cab file with `expand -F:* file.cab folder`, then in Device Manager choose **Update driver** for the **USB Composite Device** of the radio and enter that folder. Tested with a RadioMaster Pocket on Windows 11.
+
+The position stays in your browser and is never sent to the server. Betaflight 4.4 to 2025.12 sends the altitude above the starting point, while aircraft altitudes refer to sea level, so do not compare the two directly.
 
 ## Run it online, for yourself
 
@@ -67,4 +81,4 @@ These services are free but have their own terms and rate limits. Please check t
 
 ## Not for safety use
 
-Coverage depends on volunteer receivers, and positions can be delayed, wrong or missing. Do not use SkyGuard for navigation, collision avoidance or any other safety purpose.
+Coverage depends on volunteer receivers, and positions can be delayed, wrong or missing. Do not use SkyGuard for navigation, collision avoidance with your drone or any other safety purpose.
