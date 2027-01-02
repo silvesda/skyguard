@@ -11,6 +11,7 @@ A small local web app that shows live aircraft on a map and alerts you by sound 
 - Repeats the aircraft inside every 30 seconds while there are one or two
 - Flight trails since the aircraft was first seen in the current map view
 - Wind arrows for any altitude from the ground up to 12,000 m
+- Official drone zones of Switzerland and Liechtenstein, with separate filters for bans, limits over 250 g and airspaces
 - Your own drone live on the map, from the telemetry of an EdgeTX radio
 - Meters or feet, event log, and a warning when flight data is interrupted
 
@@ -45,6 +46,16 @@ On Windows, some EdgeTX versions (including 2.12.6) start the serial port with e
 
 The position stays in your browser and is never sent to the server. Betaflight 4.4 to 2025.12 sends the altitude above the starting point, while aircraft altitudes refer to sea level, so do not compare the two directly.
 
+## Drone zones
+
+The pane **Drone zones** shows the official geographical zones for drones of the Federal Office of Civil Aviation (FOCA), refreshed every two hours:
+
+- **No-fly zones** (red, hatched): forbidden for every drone without a permit
+- **Limits over 250 g** (yellow): only for heavier drones, some only above 120 m
+- **Airspaces**: control zones (CTR), terminal areas (TMA) and information zones (FIZ)
+
+Click a zone to see the rule, the altitude, the dates and the office that grants permits. Dashed outlines are zones that start later. Outlines are simplified by up to 3 m. Places without a marking are not automatically allowed: the general drone rules always apply, and only the [official map](https://map.geo.admin.ch/?layers=ch.bazl.einschraenkungen-drohnen) counts.
+
 ## Run it online, for yourself
 
 The repository contains a [render.yaml](render.yaml) for the free plan of [Render](https://render.com):
@@ -75,6 +86,7 @@ Good to know:
 | Aircraft | [adsb.fi](https://adsb.fi), fallback [adsb.lol](https://adsb.lol) |
 | World overview | [OpenSky Network](https://opensky-network.org) |
 | Wind | [Open-Meteo](https://open-meteo.com) |
+| Drone zones and airspaces | [FOCA](https://www.bazl.admin.ch), through [geo.admin.ch](https://www.geo.admin.ch) |
 | Map | [OpenStreetMap](https://www.openstreetmap.org/copyright), shown with [Leaflet](https://leafletjs.com) |
 
 These services are free but have their own terms and rate limits. Please check them before any use beyond personal, non-commercial use.

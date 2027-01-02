@@ -12,11 +12,13 @@ import gzip
 import hashlib
 import hmac
 import json
+import math
 import os
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -169,6 +171,94 @@ def get_world():
         planes = [p for p in (from_opensky(s, now) for s in raw.get("states") or []) if p]
         world.update(t=time.time(), measured=source_time(now), data={"src": "OpenSky", "ac": planes})
         return with_age(world)
+
+
+# ---------- Official drone zones of Switzerland and Liechtenstein ----------
+# 14 MB at the source, so the server drops what the map does not need and thins out the outlines.
+ZONES_URL = ("https://data.geo.admin.ch/ch.bazl.einschraenkungen-drohnen/einschraenkungen-drohnen/"
+             "einschraenkungen-drohnen_4326.geojson")
+ZONES_CHECK = 7200      # seconds until the source is asked for a newer version
+ZONES_RETRY = 300       # seconds after an error, as long as an older version is available
+ZONES_TOLERANCE = 3     # meters an outline may move
+zones_lock = threading.Lock()
+drone_zones = {}
+
+
+def thin(ring, tolerance=ZONES_TOLERANCE):
+    """Drops points of an outline that are within the tolerance of the line between their neighbors."""
+    kx = 111320 * math.cos(math.radians(ring[0][1]))
+    xy = [(p[0] * kx, p[1] * 111200) for p in ring]
+    keep, a, base, low, high, far = [0], 0, None, -math.pi, math.pi, 0
+    i = 1
+    while i < len(xy):
+        dx, dy = xy[i][0] - xy[a][0], xy[i][1] - xy[a][1]
+        dist = math.hypot(dx, dy)
+        if dist > tolerance:
+            angle = math.atan2(dy, dx)
+            if base is None:
+                base = angle
+            turn = (angle - base + math.pi) % (2 * math.pi) - math.pi
+            fits = low <= turn <= high and dist >= far
+        else:
+            fits = base is None
+        if not fits and i - 1 > a:
+            a = i - 1
+            keep.append(a)
+            base, low, high, far = None, -math.pi, math.pi, 0
+            continue
+        if dist > tolerance:
+            spread = math.asin(tolerance / dist)
+            low, high, far = max(low, turn - spread), min(high, turn + spread), dist
+        i += 1
+    if keep[-1] != len(xy) - 1:
+        keep.append(len(xy) - 1)
+    return [ring[k] for k in keep] if len(keep) >= 4 else ring
+
+
+def from_uas(feature):
+    p, shape = feature["properties"], feature["geometry"]
+    if not shape or shape["type"] not in ("Polygon", "MultiPolygon"):
+        return None
+    polys = [shape["coordinates"]] if shape["type"] == "Polygon" else shape["coordinates"]
+    rule = p.get("restrictionConditions") or ""
+    site = p.get("siteURL") or ""
+    return {
+        "name": p.get("name") or "", "why": p.get("reason") or "", "rule": rule,
+        "heavy": "more than 250 g" in rule,         # everything else applies to every drone
+        "lo": p.get("lowerLimit"), "loRef": p.get("lowerVerticalReference"),
+        "hi": p.get("upperLimit"), "hiRef": p.get("upperVerticalReference"),
+        "from": p.get("startDateTime") or "", "to": p.get("endDateTime") or "",
+        "office": p.get("authorityName") or "", "site": site if site.startswith(("https://", "http://")) else "",
+        "polys": [[[[round(c[1], 5), round(c[0], 5)] for c in thin(ring)] for ring in poly] for poly in polys],
+    }
+
+
+def get_drone_zones():
+    """Returns the zones as compressed JSON. An older version is kept if the source does not answer."""
+    with zones_lock:
+        if drone_zones and time.time() < drone_zones["next"]:
+            return drone_zones["body"]
+        headers = {"User-Agent": "SkyGuard/1.0", "Accept-Encoding": "gzip"}
+        if drone_zones.get("etag"):
+            headers["If-None-Match"] = drone_zones["etag"]
+        try:
+            with urllib.request.urlopen(urllib.request.Request(ZONES_URL, headers=headers), timeout=60) as res:
+                raw, etag, changed = res.read(), res.headers.get("ETag"), res.headers.get("Last-Modified") or ""
+                if res.headers.get("Content-Encoding") == "gzip":
+                    raw = gzip.decompress(raw)
+            found = [z for z in map(from_uas, json.loads(raw)["features"]) if z]
+            if not found:
+                raise RuntimeError("no zones in the official data")
+            body = json.dumps({"changed": changed, "zones": found}, separators=(",", ":"), ensure_ascii=False)
+            drone_zones.update(body=gzip.compress(body.encode("utf-8"), 6), etag=etag, next=time.time() + ZONES_CHECK)
+        except Exception as exc:
+            if not drone_zones:
+                raise
+            unchanged = isinstance(exc, urllib.error.HTTPError) and exc.code == 304
+            drone_zones["next"] = time.time() + (ZONES_CHECK if unchanged else ZONES_RETRY)
+            if not unchanged:
+                print("Drone zones, keeping the older version:", exc, flush=True)
+        return drone_zones["body"]
 
 
 # Windows speaks the text into a WAV file. The text arrives on stdin, never as part of the command.
@@ -334,6 +424,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(lambda: get_point(lat, lon, dist))
         if url.path == "/api/world":
             return self.answer(get_world)
+        if url.path == "/api/dronezones":
+            try:
+                body = get_drone_zones()
+            except Exception as exc:
+                print("Data error:", exc, flush=True)
+                return self.reply_json(502, {"error": str(exc)})
+            return self.reply(200, body, "application/json", [("Content-Encoding", "gzip")])
         self.reply_json(404, {"error": "Not found"})
 
     def do_POST(self):

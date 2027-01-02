@@ -43,6 +43,9 @@ button { cursor: pointer; background: none; border: 0; padding: 0; }
 #paneDrone { --tab: #5a1f4c; --tabink: #ffc4ec; } #droneStatus.bad { color: var(--red); }
 #droneData { display: grid; grid-template-columns: auto 1fr; gap: 0 2ch; margin: 8px 0 0; } #droneData[hidden] { display: none; }
 #droneData dt { color: var(--soft); } #droneData dd { margin: 0; text-align: right; user-select: all; }
+#paneRules { --tab: #5c2420; --tabink: #ffcdc7; } #rulesInfo.bad { color: var(--red); }
+.key { display: inline-block; width: 14px; height: 14px; vertical-align: -2px; border: 2px solid var(--k); background: color-mix(in srgb, var(--k) 30%, transparent); }
+.key.ban { background: repeating-linear-gradient(135deg, var(--k) 0 2px, transparent 2px 5px); }
 #side .pane > h2 { position: static; margin: 0 -12px 11px; padding: 3px 12px; }
 .muted { color: var(--soft); margin: 0; }
 
@@ -91,6 +94,7 @@ input::-webkit-inner-spin-button { appearance: none; } input::placeholder { colo
 
 #mapWrap #map { position: absolute; inset: 0; background: #14181c; font-family: var(--mono); }
 #map .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) saturate(.25) brightness(.78) contrast(.92); }
+#map .leaflet-air-pane { filter: invert(1) hue-rotate(180deg); mix-blend-mode: screen; }
 #map.drawing { cursor: crosshair; } #map.hit { cursor: pointer; }
 #map .leaflet-bar { border: 1px solid var(--edge); border-radius: 0; }
 #map .leaflet-bar a { background: var(--key); color: var(--bright); border-color: var(--edge); border-radius: 0; font-family: var(--mono); }
@@ -106,6 +110,9 @@ input::-webkit-inner-spin-button { appearance: none; } input::placeholder { colo
 #info dl { display: grid; grid-template-columns: auto 1fr; gap: 0 14px; margin: 5px 0 0; }
 #info dt { color: var(--soft); } #info dd { margin: 0; text-align: right; }
 #info .btn { position: absolute; right: 12px; top: 9px; }
+#info.rules { width: 300px; max-width: calc(100% - 20px); max-height: calc(100% - 60px); overflow-y: auto; }
+#info h3 { font-size: 13px; font-weight: 700; margin: 9px 0 0; padding-top: 8px; border-top: 1px solid var(--line); color: var(--bright); overflow-wrap: anywhere; }
+#info h2 + h3 { border: 0; padding: 0; } #info p { margin: 2px 0 0; } #info .rule { color: var(--k); } #info a { color: #7fd0ff; }
 #legend { position: absolute; z-index: 900; left: 10px; bottom: 10px; background: rgba(12,15,18,.88); padding: 2px 8px; display: flex; gap: 1ch; align-items: center; font-size: 12px; }
 #legend i { width: 110px; height: 8px; }
 .handle { background: var(--bg); border: 3px solid var(--arch); }
@@ -198,6 +205,13 @@ button.line:hover { background: #24313b; }
     <p class="muted" id="droneStatus" role="status" style="margin-top:6px"></p>
     <dl id="droneData" hidden></dl>
   </section>
+  <section class="pane" id="paneRules">
+    <h2>Drone zones</h2>
+    <div class="row"><label class="check" title="Forbidden for every drone without a permit"><input type="checkbox" id="rulesBan"> No-fly zones <i class="key ban" style="--k:#ff5f52"></i></label></div>
+    <div class="row"><label class="check" title="Applies only to drones of more than 250 g"><input type="checkbox" id="rulesHeavy"> Limits over 250 g <i class="key" style="--k:#ffc233"></i></label></div>
+    <div class="row"><label class="check" title="Control zones (CTR), terminal areas (TMA) and information zones (FIZ)"><input type="checkbox" id="rulesAir"> Airspaces (CTR, TMA, FIZ)</label></div>
+    <p class="muted" id="rulesInfo" role="status" style="margin-top:6px"></p>
+  </section>
   <section class="pane" id="paneWind">
     <h2>Map layers</h2>
     <div class="row">
@@ -256,7 +270,7 @@ function readStore(key, fallback) {
   try { return JSON.parse(localStorage.getItem(`skyguard.${key}`) ?? localStorage.getItem(`lw.${key}`)) ?? fallback; } catch { return fallback; }
 }
 function writeStore(key, value) { try { localStorage.setItem(`skyguard.${key}`, JSON.stringify(value)); } catch {} }
-const opt = { tone: true, voice: true, vol: 0.8, unit: 'm', ground: false, repeat: true, sayId: true, trails: true, windOn: true, windAlt: 0, ...readStore('opt', {}) };
+const opt = { tone: true, voice: true, vol: 0.8, unit: 'm', ground: false, repeat: true, sayId: true, trails: true, windOn: true, windAlt: 0, rulesBan: true, rulesHeavy: true, rulesAir: false, ...readStore('opt', {}) };
 let zones = readStore('zones', []);
 function freeColor() {
   const used = zones.map(z => z.color);
@@ -276,7 +290,7 @@ const view = readStore('view', { c: [47.8, 9.5], z: 8 });
 const map = L.map('map', { worldCopyJump: true, minZoom: 3 }).setView(view.c, view.z);
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 18,
-  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> | Flight data: <a href="https://adsb.lol">adsb.lol</a>, <a href="https://adsb.fi">adsb.fi</a>, <a href="https://opensky-network.org">OpenSky</a> | Wind: <a href="https://open-meteo.com">Open-Meteo</a>',
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> | Flight data: <a href="https://adsb.lol">adsb.lol</a>, <a href="https://adsb.fi">adsb.fi</a>, <a href="https://opensky-network.org">OpenSky</a> | Wind: <a href="https://open-meteo.com">Open-Meteo</a> | Drone zones: <a href="https://www.bazl.admin.ch">FOCA</a>, <a href="https://www.geo.admin.ch">swisstopo</a>',
 }).addTo(map);
 L.control.scale({ imperial: false, position: 'bottomright' }).addTo(map);
 const Locate = L.Control.extend({
@@ -799,7 +813,10 @@ function finishDraw() {
   zones.push(z); saveZones(); drawZone(z); renderZones();
 }
 map.on('click', e => {
-  if (!draw) return select(nearest(e.containerPoint)?.hex ?? null);
+  if (!draw) {
+    const p = nearest(e.containerPoint), at = e.latlng.wrap();
+    return select(p?.hex ?? null, p ? [] : rulesAt(at.lat, at.lng));
+  }
   const last = draw.pts.at(-1);
   if (last && map.latLngToContainerPoint(last).distanceTo(e.containerPoint) < 6) return;
   const ll = e.latlng.wrap();
@@ -1172,11 +1189,14 @@ function nearest(pt) {
   for (const s of shown) { const q = Math.hypot(s.x - pt.x, s.y - pt.y); if (q < d) { d = q; best = s.p; } }
   return best;
 }
-function select(hex) { selected = hex; renderInfo(); }
+let rulesHere = [];        // official drone zones at the clicked place
+function select(hex, rules = []) { selected = hex; rulesHere = rules; renderInfo(); }
 function renderInfo() {
   const p = planes.get(selected), box = $('info');
-  box.hidden = !p || !!draw;
-  if (box.hidden) return;
+  box.hidden = !(p || rulesHere.length) || !!draw;
+  box.classList.toggle('rules', !p);
+  if (box.hidden) return box.replaceChildren();
+  if (!p) return renderRulesHere(box);
   const rows = [['Kind', isHeli(p) ? 'Helicopter' : 'Plane'], ['Altitude', `${altText(p)} ${trend(p)}`], ['', p.ground || p.alt == null ? '' : altText(p, opt.unit === 'm' ? 'ft' : 'm')],
     ['Speed', p.gs == null ? '' : `${Math.round(p.gs * NM)} km/h`], ['Track', p.trk == null ? '' : `${Math.round(p.trk)}°`],
     ['Climb/descent', p.vr == null || p.ground ? '' : `${(p.vr * FT / 60).toFixed(1)} m/s`], ['Type', p.type], ['Registration', p.reg], ['Squawk', p.sq]];
@@ -1333,7 +1353,99 @@ if ('serial' in navigator) {
   if (opt.drone) connectDrone(false);     // allowed earlier, so no question is needed
 }
 
+/* ---------- Official drone zones (Switzerland and Liechtenstein) ---------- */
+const RULES_TTL = 2 * 3600000, BAN_COLOR = '#ff5f52', HEAVY_COLOR = '#ffc233', CH_BOUNDS = [[45.7, 5.8], [47.95, 10.7]];
+const RULES_WHY = { AIR_TRAFFIC: 'Air traffic', SENSITIVE: 'Sensitive site', NATURE: 'Nature protection' };
+let rules = [], rulesTime = 0, rulesChanged = null, rulesBusy = false, rulesRetry = 0, rulesError = '', rulesKey = '';
+// Below the own zones and the aircraft
+Object.assign(map.createPane('air').style, { zIndex: 340, pointerEvents: 'none' });
+Object.assign(map.createPane('rules').style, { zIndex: 350, pointerEvents: 'none' });
+const rulesLayer = L.layerGroup().addTo(map), rulesCanvas = L.canvas({ pane: 'rules', padding: .2 });
+const airLayer = L.tileLayer.wms('https://wms.geo.admin.ch/', { pane: 'air', format: 'image/png', transparent: true, opacity: .75, maxZoom: 18, bounds: CH_BOUNDS,
+  layers: 'ch.bazl.luftraeume-nahkontrollbezirke,ch.bazl.luftraeume-kontrollzonen,ch.bazl.luftraeume-fluginformationszonen' });
+// Hatching, so a ban can be told apart without relying on the color
+const banFill = (() => {
+  const c = Object.assign(document.createElement('canvas'), { width: 8, height: 8 }), g = c.getContext('2d');
+  g.strokeStyle = BAN_COLOR; g.lineWidth = 1.6; g.beginPath();
+  for (const o of [-8, 0, 8]) { g.moveTo(o - 1, 9); g.lineTo(o + 9, -1); }
+  g.stroke(); return g.createPattern(c, 'repeat');
+})();
+const ruleOn = r => r.heavy ? opt.rulesHeavy : opt.rulesBan;
+const ruleState = (r, now) => now > r.end ? 'over' : now < r.start ? 'planned' : 'now';
+async function loadRules() {
+  if (!(opt.rulesBan || opt.rulesHeavy) || rulesBusy || Date.now() < rulesRetry || Date.now() - rulesTime < RULES_TTL) return;
+  rulesBusy = true; renderRules();
+  try {
+    const res = await fetch('/api/dronezones', { signal: AbortSignal.timeout(120000) });
+    if (res.status === 401) return location.reload();
+    if (!res.ok) throw new Error(res.status);
+    const data = await res.json();
+    rules = data.zones.map(r => {
+      const lats = r.polys.flatMap(p => p[0].map(q => q[0])), lons = r.polys.flatMap(p => p[0].map(q => q[1]));
+      const low = a => a.reduce((x, y) => Math.min(x, y)), high = a => a.reduce((x, y) => Math.max(x, y));
+      return { ...r, start: Date.parse(r.from) || -Infinity, end: Date.parse(r.to) || Infinity, box: [low(lats), low(lons), high(lats), high(lons)] };
+    });
+    rulesTime = Date.now(); rulesChanged = new Date(data.changed); rulesError = ''; rulesKey = '';
+  } catch { rulesError = rules.length ? 'Drone zones could not be refreshed. They may be out of date.' : 'Drone zones are not available right now. The map does not show them.'; rulesRetry = Date.now() + 60000; }
+  finally { rulesBusy = false; }
+  drawRules(); renderRules();
+}
+function drawRules() {
+  const now = Date.now(), list = rules.filter(r => ruleOn(r) && ruleState(r, now) !== 'over');
+  const key = `${rulesTime} ${opt.rulesBan} ${opt.rulesHeavy} ${list.map(r => r.start > now ? 1 : 0).join('')}`;
+  if (key === rulesKey) return;             // redraw only when something changed
+  rulesKey = key; rulesLayer.clearLayers();
+  for (const r of list.sort((a, b) => b.heavy - a.heavy)) {
+    const planned = ruleState(r, now) === 'planned', color = r.heavy ? HEAVY_COLOR : BAN_COLOR;
+    L.polygon(r.polys, { renderer: rulesCanvas, interactive: false, color, weight: 1.5, opacity: .9, dashArray: planned ? '5 5' : null,
+      fillColor: r.heavy ? color : banFill, fillOpacity: planned ? 0 : r.heavy ? .16 : .55 }).addTo(rulesLayer);
+  }
+}
+function rulesAt(lat, lon) {
+  const now = Date.now();
+  return rules.filter(r => ruleOn(r) && ruleState(r, now) !== 'over' && lat >= r.box[0] && lon >= r.box[1] && lat <= r.box[2] && lon <= r.box[3]
+    && r.polys.some(rings => rings.reduce((inside, ring) => inside !== inPoly(ring, lat, lon), false)));
+}
+const day = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+function ruleHeight(r) {
+  const at = (m, ref) => `${opt.unit === 'm' ? `${nf.format(m)} m` : `${nf.format(Math.round(m / FT))} ft`} ${ref === 'AMSL' ? 'above sea level' : 'above ground'}`;
+  const top = r.hi == null || r.hi >= 99999 ? '' : at(r.hi, r.hiRef);
+  if (!r.lo) return top ? `Ground to ${top}` : 'Ground, no upper limit';
+  return top ? `${at(r.lo, r.loRef)} to ${top}` : `From ${at(r.lo, r.loRef)}, no upper limit`;
+}
+function renderRulesHere(box) {
+  const key = rulesHere.map(r => r.name).join() + opt.unit;
+  if (box.firstChild && box.dataset.rules === key) return;        // keep the scroll position
+  box.dataset.rules = key;
+  box.replaceChildren(h('button', { className: 'btn', textContent: 'x', ariaLabel: 'Close', onclick: () => select(null) }),
+    h('h2', { textContent: rulesHere.length > 1 ? `${rulesHere.length} drone zones here` : 'Drone zone' }),
+    ...rulesHere.flatMap(r => {
+      const rule = h('p', { className: 'rule', textContent: r.rule });
+      rule.style.setProperty('--k', r.heavy ? HEAVY_COLOR : BAN_COLOR);
+      return [h('h3', { textContent: r.name }), rule,
+        h('p', { textContent: ruleHeight(r) }), h('p', { textContent: `Reason: ${RULES_WHY[r.why] || r.why || 'not given'}` }),
+        r.start > Date.now() ? h('p', { textContent: `Starts ${day.format(r.start)}` }) : null,
+        r.end < Infinity ? h('p', { textContent: `Ends ${day.format(r.end)}` }) : null,
+        h('p', {}, 'Permits: ', r.site ? h('a', { href: r.site, target: '_blank', rel: 'noopener noreferrer', textContent: r.office || 'website' }) : r.office || 'not given')].filter(Boolean);
+    }));
+}
+function renderRules() {
+  for (const k of ['rulesBan', 'rulesHeavy', 'rulesAir']) $(k).checked = opt[k];
+  const on = opt.rulesBan || opt.rulesHeavy;
+  const text = !on ? 'Drone zones are off.' : rulesError || (rules.length
+    ? `Switzerland and Liechtenstein, as of ${day.format(rulesChanged)}. Click a zone for details. Unmarked does not mean free: the general drone rules always apply.`
+    : 'Loading drone zones …');
+  if ($('rulesInfo').textContent !== text) $('rulesInfo').textContent = text;
+  $('rulesInfo').classList.toggle('bad', on && !!rulesError);
+  if (opt.rulesAir !== map.hasLayer(airLayer)) opt.rulesAir ? airLayer.addTo(map) : airLayer.remove();
+}
+for (const k of ['rulesBan', 'rulesHeavy', 'rulesAir']) $(k).onchange = e => {
+  opt[k] = e.target.checked; saveOpt(); rulesHere = rulesHere.filter(ruleOn); renderInfo(); drawRules(); renderRules(); loadRules();
+};
+setInterval(() => { loadRules(); drawRules(); }, 30000);      // also shows zones that start or end meanwhile
+
 /* ---------- Start ---------- */
+renderRules(); loadRules();
 saveZones(); zones.forEach(drawZone); renderUnit(); renderSay(); renderWind(); loadWind(); renderZones();
 window.speechSynthesis?.getVoices();
 // The clock runs in a worker, because browsers throttle normal timers in background tabs
